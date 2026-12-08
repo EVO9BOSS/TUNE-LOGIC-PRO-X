@@ -1,0 +1,247 @@
+
+name: Windows x64 Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v4.34.*'
+
+jobs:
+  test:
+    name: Test on Ubuntu
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download source archive
+        run: |
+          curl -L -o source.zip "${{ github.server_url }}/${{ github.repository }}/raw/main/TuneLogic_EVO_v4_34_18_ROM_FOUNDATION_SOURCE.zip"
+
+      - name: Extract source archive
+        run: |
+          rm -rf source
+          unzip -q source.zip -d source
+
+      - name: Find project root
+        id: find_project_root
+        run: |
+          project_root=$(find source -name run_app.py -type f | head -1 | xargs dirname)
+          echo "Project root: $project_root"
+          echo "project_root=$project_root" >> $GITHUB_OUTPUT
+
+      - name: Install build requirements
+        run: |
+          project_root="${{ steps.find_project_root.outputs.project_root }}"
+          if [ -f "$project_root/requirements-build.txt" ]; then
+          echo "Installing requirements from $project_root/requirements-build.txt"
+          pip install -r "$project_root/requirements-build.txt"
+          else
+          echo "requirements-build.txt not found"
+          fi
+          pip install pytest numpy pandas lxml PySide6 pyqtgraph keyring
+
+      - name: Set Python UTF-8 mode
+        run: |
+          echo "PYTHONUTF8=1" >> $GITHUB_ENV
+          echo "PYTHONIOENCODING=utf-8" >> $GITHUB_ENV
+
+      - name: Compile application source
+        run: |
+          project_root="${{ steps.find_project_root.outputs.project_root }}"
+          for dir in tunelogic run_app.py tools; do
+          target="$project_root/$dir"
+          if [ -e "$target" ]; then
+          python -m compileall -q "$target"
+          fi
+          done
+                      "--name", "TuneLogic_EVO_ROM_Tool_v4_34_18_Console_Diagnostic",
+            "--distpath", "smoke-dist",
+            "--workpath", "smoke-build",
+            "--specpath", "smoke-spec",
+
+      - name: Run tests
+        run: |
+          project_root="${{ steps.find_project_root.outputs.project_root }}"
+          cd "$project_root"
+          python -m pip install pandas lxml numpy pytest
+          python -m pytest tests --tb=short -q
+
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 x64
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+
+      - name: Download source archive
+        run: |
+          $zipUrl = "${{ github.server_url }}/${{ github.repository }}/raw/main/TuneLogic_EVO_v4_34_18_ROM_FOUNDATION_SOURCE.zip"
+          $zipPath = "source.zip"
+          curl -L -o $zipPath $zipUrl
+
+      - name: Extract source archive
+        run: |
+          Remove-Item -Recurse -Force source -ErrorAction SilentlyContinue
+          Expand-Archive -Path source.zip -DestinationPath source
+
+      - name: Find project root
+        id: find_project_root
+        run: |
+          $sourcePath = "source"
+          $runApp = Get-ChildItem -Recurse -Path $sourcePath -Filter "run_app.py" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($runApp) {
+            $projectRoot = $runApp.DirectoryName
+            Write-Host "Found run_app.py at: $($runApp.FullName)"
+            Write-Host "Project root is: $projectRoot"
+            Write-Output "project_root=$projectRoot" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            Write-Error "run_app.py not found in archive"
+          }
+
+      - name: Install build requirements
+        run: |
+          $projectRoot = "${{ steps.find_project_root.outputs.project_root }}"
+          $requirementsPath = Join-Path $projectRoot "requirements-build.txt"
+          if (Test-Path $requirementsPath) {
+            Write-Host "Installing requirements from: $requirementsPath"
+            pip install -r $requirementsPath
+          } else {
+            Write-Host "requirements-build.txt not found"
+          }
+          pip install pyinstaller numpy pandas lxml PySide6 pyqtgraph keyring matplotlib PyOpenGL PyOpenGL_accelerate
+
+      - name: Set Python UTF-8 mode
+        run: |
+          echo "PYTHONUTF8=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          echo "PYTHONIOENCODING=utf-8" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Compile application source
+        run: |
+          $projectRoot = "${{ steps.find_project_root.outputs.project_root }}"
+          foreach ($dir in @("tunelogic", "run_app.py", "tools")) {
+            $target = Join-Path $projectRoot $dir
+            if (Test-Path $target) {
+              python -m compileall -q $target
+            }
+          }
+
+      - name: Build console diagnostic executable
+        run: |
+          $projectRoot = "${{ steps.find_project_root.outputs.project_root }}"
+          Set-Location $projectRoot
+          $distPath = Join-Path $projectRoot "smoke-dist"
+          if (Test-Path $distPath) { Remove-Item -Recurse -Force $distPath }
+          $args = @(
+            "--noconfirm", "--clean",
+            "--console", "--onedir",
+            "--name", "TuneLogic_EVO_ROM_Tool_v4_34_18_Console_Diagnostic",
+            "--add-data", "assets_icon.png;.",
+            "--add-data", "i18n;i18n",
+            "--add-data", "definitions;definitions",
+            "--add-data", "tephra_support;tephra_support",
+            "--add-data", "openport_driver;openport_driver",
+            "--add-data", "resources;resources",
+            "--add-data", "third_party;third_party",
+            "--collect-all", "PySide6",
+            "--collect-all", "pandas",
+            "--collect-all", "numpy",
+            "--collect-all", "lxml",
+            "--collect-all", "pyqtgraph",
+            "--collect-all", "keyring",
+            "run_app.py"
+          )
+          pyinstaller $args
+
+      - name: Build final windowed executable
+        run: |
+          $projectRoot = "${{ steps.find_project_root.outputs.project_root }}"
+          Set-Location $projectRoot
+          $distPath = Join-Path $projectRoot "dist"
+          if (Test-Path $distPath) { Remove-Item -Recurse -Force $distPath }
+          $args = @(
+            "--noconfirm", "--clean",
+            "--windowed", "--onedir",
+            "--name", "TuneLogic_EVO_ROM_Tool_v4_34_18",
+            "--icon", "assets_icon.ico",
+            "--add-data", "assets_icon.png;.",
+            "--add-data", "i18n;i18n",
+            "--add-data", "definitions;definitions",
+            "--add-data", "tephra_support;tephra_support",
+            "--add-data", "openport_driver;openport_driver",
+            "--add-data", "resources;resources",
+            "--add-data", "third_party;third_party",
+            "--collect-all", "PySide6",
+            "--collect-all", "pandas",
+            "--collect-all", "numpy",
+            "--collect-all", "lxml",
+            "--collect-all", "pyqtgraph",
+            "--collect-all", "keyring",
+            "run_app.py"
+          )
+          pyinstaller $args
+
+      - name: Verify final executable exists
+        run: |
+          $projectRoot = "${{ steps.find_project_root.outputs.project_root }}"
+          $distPath = Join-Path $projectRoot "dist"
+          $expectedExe = Join-Path (Join-Path $distPath "TuneLogic_EVO_ROM_Tool_v4_34_18") "TuneLogic_EVO_ROM_Tool_v4_34_18.exe"
+          if (Test-Path $expectedExe) {
+            Write-Host "Found expected executable: $expectedExe"
+          } else {
+            Write-Host "Files in dist:"
+            Get-ChildItem -Recurse $distPath
+            Write-Error "Expected executable not found: $expectedExe"
+            exit 1
+          }
+
+      - name: Smoke test console diagnostic executable
+        run: |
+          $projectRoot = "${{ steps.find_project_root.outputs.project_root }}"
+          $exePath = Join-Path (Join-Path (Join-Path $projectRoot "smoke-dist") "TuneLogic_EVO_ROM_Tool_v4_34_18_Console_Diagnostic") "TuneLogic_EVO_ROM_Tool_v4_34_18_Console_Diagnostic.exe"
+          Write-Host "=== Console Diagnostic Smoke Test ==="
+          Write-Host "Executable: $exePath"
+          $process = Start-Process -FilePath $exePath -ArgumentList "--smoke-test" -PassThru -Wait
+          $smokeExitCode = $process.ExitCode
+          Write-Host "=== Console Diagnostic ExitCode: $smokeExitCode ==="
+          if ($smokeExitCode -ne 0) {
+            Write-Error "Console diagnostic smoke test failed with exit code $smokeExitCode"
+            exit 1
+          }
+          Write-Host "Console diagnostic smoke test passed."
+
+      - name: Smoke test final windowed executable
+        run: |
+          $projectRoot = "${{ steps.find_project_root.outputs.project_root }}"
+          $exePath = Join-Path (Join-Path (Join-Path $projectRoot "dist") "TuneLogic_EVO_ROM_Tool_v4_34_18") "TuneLogic_EVO_ROM_Tool_v4_34_18.exe"
+          Write-Host "=== Final Windowed Smoke Test ==="
+          Write-Host "Executable: $exePath"
+          $process = Start-Process -FilePath $exePath -ArgumentList "--smoke-test" -PassThru -Wait
+          $smokeExitCode = $process.ExitCode
+          Write-Host "=== Final ExitCode: $smokeExitCode ==="
+          if ($smokeExitCode -ne 0) {
+            Write-Error "Final smoke test failed with exit code $smokeExitCode"
+            exit 1
+          }
+          Write-Host "Final windowed smoke test passed."
+
+      - name: Upload distributable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TuneLogic-EVO-v4.34.18-Windows-x64
+          path: ${{ steps.find_project_root.outputs.project_root }}/dist/
+          if-no-files-found: error
+          retention-days: 30
